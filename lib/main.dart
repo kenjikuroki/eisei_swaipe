@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
-
 import 'package:appinio_swiper/appinio_swiper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:in_app_review/in_app_review.dart';
 import 'dart:convert';
 import 'widgets/ad_banner.dart';
 import 'utils/ad_manager.dart';
@@ -11,10 +11,6 @@ import 'utils/ad_manager.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MobileAds.instance.initialize();
-  
-  // Preload ads
-  AdManager.instance.preloadAd('home');
   
   // Lock orientation
   await SystemChrome.setPreferredOrientations([
@@ -54,6 +50,8 @@ class Quiz {
 class PrefsHelper {
   static const String _keyWeakQuestions = 'weak_questions';
   static const String _keyAdCounter = 'ad_counter';
+  static const String _keyTotalFinishedQuizzes = 'total_finished_quizzes';
+  static const String _keyHasShownReview = 'has_shown_review';
 
   static Future<bool> shouldShowInterstitial() async {
     final prefs = await SharedPreferences.getInstance();
@@ -115,6 +113,27 @@ class PrefsHelper {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getStringList(_keyWeakQuestions) ?? [];
   }
+
+  static Future<void> incrementTotalFinishedQuizzes() async {
+    final prefs = await SharedPreferences.getInstance();
+    int current = prefs.getInt(_keyTotalFinishedQuizzes) ?? 0;
+    await prefs.setInt(_keyTotalFinishedQuizzes, current + 1);
+  }
+
+  static Future<int> getTotalFinishedQuizzes() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyTotalFinishedQuizzes) ?? 0;
+  }
+
+  static Future<bool> hasShownReview() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyHasShownReview) ?? false;
+  }
+
+  static Future<void> setHasShownReview(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyHasShownReview, value);
+  }
 }
 
 class QuizData {
@@ -161,7 +180,7 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '衛生管理者 試験対策',
+      title: '衛生管理者 攻略',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
@@ -196,10 +215,20 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _initializeApp();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initializeApp();
+    });
   }
   
   Future<void> _initializeApp() async {
+    // 1. UI描画完了後、少し待ってからダイアログを表示する (ATT対策)
+    await Future.delayed(const Duration(milliseconds: 1000));
+    // 2. 同意フローの初期化 (完了を待つ)
+    await AdManager.instance.initializeConsent();
+    // 3. Mobile Ads SDKの初期化 & 広告ロード
+    await MobileAds.instance.initialize();
+    AdManager.instance.preloadAd('home');
+
     await QuizData.load();
     await _loadUserData();
     if (mounted) {
@@ -299,9 +328,17 @@ class _HomePageState extends State<HomePage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          "衛生管理者 1種・2種",
-          style: TextStyle(fontWeight: FontWeight.bold),
+        title: Column(
+          children: const [
+            Text(
+              "衛生管理者 攻略",
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Text(
+              "第一種・第二種 試験対策",
+              style: TextStyle(fontSize: 14),
+            ),
+          ],
         ),
         centerTitle: true,
       ),
@@ -586,6 +623,21 @@ class _QuizPageState extends State<QuizPage> {
       await PrefsHelper.saveHighScore(widget.categoryKey!, _score);
     }
 
+    // Review Request Logic
+    await PrefsHelper.incrementTotalFinishedQuizzes();
+    final totalFinished = await PrefsHelper.getTotalFinishedQuizzes();
+    final hasShown = await PrefsHelper.hasShownReview();
+    bool didShowReview = false;
+
+    if (totalFinished == 3 && !hasShown) {
+      final InAppReview inAppReview = InAppReview.instance;
+      if (await inAppReview.isAvailable()) {
+        await inAppReview.requestReview();
+        await PrefsHelper.setHasShownReview(true);
+        didShowReview = true;
+      }
+    }
+
     if (_incorrectQuizzes.isNotEmpty) {
       final incorrectTexts = _incorrectQuizzes.map((q) => q.question).toList();
       await PrefsHelper.addWeakQuestions(incorrectTexts);
@@ -596,7 +648,7 @@ class _QuizPageState extends State<QuizPage> {
       await PrefsHelper.removeWeakQuestions(correctTexts);
     }
     
-    if (mounted) {
+    if (mounted && !didShowReview) {
       final shouldShow = await PrefsHelper.shouldShowInterstitial();
       
       if (shouldShow) {
