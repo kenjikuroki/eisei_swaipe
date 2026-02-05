@@ -6,7 +6,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:in_app_review/in_app_review.dart';
 import 'dart:convert';
 import 'widgets/ad_banner.dart';
+import 'widgets/premium_upgrade_card.dart';
+import 'widgets/special_offer_dialog.dart';
 import 'utils/ad_manager.dart';
+import 'utils/purchase_manager.dart';
+import 'package:auto_size_text/auto_size_text.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 
 Future<void> main() async {
@@ -16,6 +21,10 @@ Future<void> main() async {
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
   ]);
+
+  await AdManager.instance.initializeConsent();
+  MobileAds.instance.initialize();
+  await PurchaseManager.instance.initialize();
   
   runApp(const MyApp());
 }
@@ -260,6 +269,7 @@ class _HomePageState extends State<HomePage> {
     }
     
     AdManager.instance.preloadAd('result');
+    AdManager.instance.preloadAd('quiz');
     AdManager.instance.preloadInterstitial();
     
     await Navigator.of(context).push(
@@ -284,6 +294,7 @@ class _HomePageState extends State<HomePage> {
     final weakQuizzes = QuizData.getQuizzesFromTexts(weakTexts);
     
     AdManager.instance.preloadAd('result');
+    AdManager.instance.preloadAd('quiz');
     AdManager.instance.preloadInterstitial();
 
     await navigator.push(
@@ -318,6 +329,92 @@ class _HomePageState extends State<HomePage> {
        return;
     }
     _startQuiz(context, quizzes, highScoreKey);
+  }
+
+  void _showSisterAppDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return Dialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 80,
+                  height: 80,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.white, width: 2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.1),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                    image: const DecorationImage(
+                      image: AssetImage('assets/sister_app_icon.jpg'),
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  "姉妹アプリ\n「登販対策 選択問題」",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  "App Storeを開いて、\n姉妹アプリのページに移動します。",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text("キャンセル", style: TextStyle(color: Colors.grey)),
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () async {
+                          Navigator.pop(context);
+                          final url = Uri.parse("https://apps.apple.com/app/id6757967698");
+                          if (await canLaunchUrl(url)) {
+                            await launchUrl(url);
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.deepOrange,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text("開く"),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -418,19 +515,17 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                   const SizedBox(height: 40),
+
+                  // Premium Upgrade Card
+                  const PremiumUpgradeCard(),
+                  const SizedBox(height: 40),
                 ],
               ),
             ),
           ),
           
-          // Ad Banner
-          const SafeArea(
-            top: false,
-            child: SizedBox(
-              height: 60,
-              child: AdBanner(adKey: 'home', keepAlive: true),
-            ),
-          ),
+          // Ad Banner Removed
+
         ],
       ),
     );
@@ -550,6 +645,31 @@ class _QuizPageState extends State<QuizPage> {
   final List<Quiz> _correctQuizzesInReview = [];
   final List<Map<String, dynamic>> _answerHistory = [];
   Color _backgroundColor = const Color(0xFFF9F9F9);
+  bool _showTutorial = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkTutorial();
+  }
+
+  Future<void> _checkTutorial() async {
+    final prefs = await SharedPreferences.getInstance();
+    final hasShown = prefs.getBool('has_shown_quiz_tutorial') ?? false;
+    if (!hasShown) {
+      setState(() {
+        _showTutorial = true;
+      });
+    }
+  }
+
+  Future<void> _dismissTutorial() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('has_shown_quiz_tutorial', true);
+    setState(() {
+      _showTutorial = false;
+    });
+  }
 
   void _handleSwipeEnd(int previousIndex, int targetIndex, SwiperActivity activity) {
     if (activity is Swipe) {
@@ -660,7 +780,27 @@ class _QuizPageState extends State<QuizPage> {
           },
         );
       } else {
+        await _showSpecialOfferIfNeeded();
         _navigateToResult();
+      }
+    }
+  }
+
+  Future<void> _showSpecialOfferIfNeeded() async {
+    if (PurchaseManager.instance.isPremium.value) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final hasShownOffer = prefs.getBool('has_shown_special_offer') ?? false;
+    final limitDate = DateTime(2026, 3, 1);
+
+    if (!hasShownOffer && DateTime.now().isBefore(limitDate)) {
+      if (mounted) {
+        await showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) => const SpecialOfferDialog(),
+        );
+        await prefs.setBool('has_shown_special_offer', true);
       }
     }
   }
@@ -684,115 +824,128 @@ class _QuizPageState extends State<QuizPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.close, color: Colors.black54),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-      ),
-      extendBodyBehindAppBar: true, 
-      body: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        color: _backgroundColor,
-        child: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0),
-                child: Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      body: Stack(
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            color: _backgroundColor,
+            child: SafeArea(
+              child: Column(
+                children: [
+                  // Custom Header
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8.0, 8.0, 16.0, 8.0),
+                    child: Row(
                       children: [
-                        Text(
-                          "第$_currentIndex問",
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black87,
-                          ),
+                        IconButton(
+                          icon: const Icon(Icons.arrow_back_ios_new, color: Colors.black54),
+                          onPressed: () => Navigator.of(context).pop(),
                         ),
-                        Text(
-                          "$_currentIndex / ${widget.totalQuestions}",
-                          style: const TextStyle(
-                            fontSize: 16,
-                            color: Colors.grey,
-                            fontWeight: FontWeight.bold,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    "第$_currentIndex問",
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.black87,
+                                    ),
+                                  ),
+                                  Text(
+                                    "$_currentIndex / ${widget.totalQuestions}",
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(2),
+                                child: LinearProgressIndicator(
+                                  value: _currentIndex / widget.totalQuestions,
+                                  minHeight: 4,
+                                  backgroundColor: Colors.grey[300],
+                                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.orange),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: _currentIndex / widget.totalQuestions,
-                        minHeight: 8,
-                        backgroundColor: Colors.grey[300],
-                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.orange),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: AppinioSwiper(
-                  controller: controller,
-                  cardCount: widget.quizzes.length,
-                  loop: false,
-                  backgroundCardCount: 2,
-                  swipeOptions: const SwipeOptions.symmetric(horizontal: true, vertical: false),
-                  onSwipeEnd: _handleSwipeEnd,
-                  cardBuilder: (context, index) {
-                    return _buildCard(widget.quizzes[index]);
-                  },
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.only(bottom: 40, top: 20),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    ElevatedButton.icon(
-                      onPressed: () {
-                        controller.unswipe();
-                        setState(() {
-                          if (_currentIndex > 1) {
-                            _currentIndex--;
-                          }
-                          if (_answerHistory.isNotEmpty) {
-                            final last = _answerHistory.removeLast();
-                            final bool wasCorrect = last['result'];
-                            final Quiz quiz = last['quiz'];
-                            
-                            if (wasCorrect) {
-                              _score--;
-                              if (widget.isWeaknessReview) {
-                                _correctQuizzesInReview.remove(quiz);
-                              }
-                            } else {
-                              _incorrectQuizzes.remove(quiz);
-                            }
-                          }
-                        });
+                  ),
+                  Expanded(
+                    child: AppinioSwiper(
+                      controller: controller,
+                      cardCount: widget.quizzes.length,
+                      loop: false,
+                      backgroundCardCount: 2,
+                      swipeOptions: const SwipeOptions.symmetric(horizontal: true, vertical: false),
+                      onSwipeEnd: _handleSwipeEnd,
+                      cardBuilder: (context, index) {
+                        return _buildCard(widget.quizzes[index]);
                       },
-                      icon: const Icon(Icons.undo),
-                      label: const Text("元に戻す"),
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black87,
-                        elevation: 2,
-                      ),
                     ),
-                  ],
-                ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.only(bottom: 40, top: 20),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            controller.unswipe();
+                            setState(() {
+                              if (_currentIndex > 1) {
+                                _currentIndex--;
+                              }
+                              if (_answerHistory.isNotEmpty) {
+                                final last = _answerHistory.removeLast();
+                                final bool wasCorrect = last['result'];
+                                final Quiz quiz = last['quiz'];
+                                
+                                if (wasCorrect) {
+                                  _score--;
+                                  if (widget.isWeaknessReview) {
+                                    _correctQuizzesInReview.remove(quiz);
+                                  }
+                                } else {
+                                  _incorrectQuizzes.remove(quiz);
+                                }
+                              }
+                            });
+                          },
+                          icon: const Icon(Icons.undo),
+                          label: const Text("元に戻す"),
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.black87,
+                            elevation: 2,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(
+                    height: 60,
+                    child: AdBanner(adKey: 'quiz'),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
+          if (_showTutorial)
+            _TutorialOverlay(onDismiss: _dismissTutorial),
+        ],
       ),
     );
   }
@@ -801,7 +954,7 @@ class _QuizPageState extends State<QuizPage> {
     bool hasImage = quiz.imagePath != null;
 
     return Container(
-      margin: const EdgeInsets.all(20),
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: Colors.white,
@@ -816,8 +969,9 @@ class _QuizPageState extends State<QuizPage> {
       ),
       alignment: Alignment.center,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (hasImage) 
+          if (hasImage)
             Expanded(
               flex: 4,
               child: Container(
@@ -838,55 +992,52 @@ class _QuizPageState extends State<QuizPage> {
                   },
                 ),
               ),
-            )
-          else 
-            const Spacer(flex: 2),
-
+            ),
+          
           Expanded(
             flex: 5,
             child: Padding(
               padding: const EdgeInsets.all(24.0),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  return FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: SizedBox(
-                      width: constraints.maxWidth,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                           if (!hasImage)
-                            const Text(
-                              "Q.",
-                              style: TextStyle(
-                                fontSize: 40,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.blueGrey,
-                              ),
-                            ),
-                          if (!hasImage) const SizedBox(height: 20),
-
-                          Text(
-                            quiz.question,
-                            style: TextStyle(
-                              fontSize: hasImage ? 20 : 24,
-                              fontWeight: FontWeight.bold,
-                              height: 1.3,
-                              color: Colors.black87,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!hasImage)
+                    const Center(
+                      child: Text(
+                        "Q.",
+                        style: TextStyle(
+                          fontSize: 40,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.blueGrey,
+                        ),
                       ),
                     ),
-                  );
-                },
+                  if (!hasImage) const SizedBox(height: 20),
+                  
+                  Expanded(
+                    child: Center(
+                      child: AutoSizeText(
+                        quiz.question,
+                        style: TextStyle(
+                          fontSize: hasImage ? 24 : 32,
+                          fontWeight: FontWeight.bold,
+                          height: 1.3,
+                          color: Colors.black87,
+                        ),
+                        textAlign: TextAlign.start,
+                        minFontSize: 12,
+                        maxLines: 20,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          
-           const Padding(
+
+          const Padding(
             padding: EdgeInsets.only(left: 40.0, right: 40.0, bottom: 40.0),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -940,187 +1091,274 @@ class ResultPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text("結果発表"),
-        centerTitle: true,
-        automaticallyImplyLeading: false, 
-        elevation: 0,
-        backgroundColor: Colors.transparent,
-      ),
-      backgroundColor: const Color(0xFFF9F9F9),
-      body: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 24),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
-              boxShadow: [
-                BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, 5))
-              ],
+      backgroundColor: const Color(0xFFF5F5F7),
+      body: SafeArea(
+        child: Column(
+          children: [
+            // 1. Top Area
+            _buildTopArea(),
+
+            // 2. Center Area (Scrollable List)
+            Expanded(
+              child: _buildHistoryList(),
             ),
-            child: Column(
-              children: [
-                const Text(
-                  "正解数",
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
-                ),
+
+            // 3. Bottom Area (Fixed Footer)
+            _buildBottomArea(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopArea() {
+    return Column(
+      children: [
+        // Ad Banner
+        const SizedBox(
+          width: double.infinity,
+          child: AdBanner(adKey: 'result'),
+        ),
+        
+        // Score Card
+        Container(
+          margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(32),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 16,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  const Text(
+                    "正解数",
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    "$score/$total",
+                    style: const TextStyle(
+                      fontSize: 48,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.orange,
+                      letterSpacing: -1.0,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (!isWeaknessReview && total >= 10)
                 Text(
-                  "$score / $total",
+                  score >= 8 ? "合格圏内！素晴らしい！" : "あと少し！復習しよう",
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: score >= 8 ? Colors.green : Colors.red,
+                  ),
+                )
+              else if (score == total)
+                const Text(
+                  "PERFECT! 🎉",
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.green,
+                  ),
+                )
+              else if (isWeaknessReview && score > 0)
+                Text(
+                  "$score個の苦手を克服しました！",
                   style: const TextStyle(
-                    fontSize: 48,
-                    fontWeight: FontWeight.w900,
-                    color: Colors.orange,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.blueAccent,
                   ),
                 ),
-                if (!isWeaknessReview && total >= 10)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8.0),
-                    child: Text(
-                      score >= 8 ? "合格圏内！素晴らしい！" : "あと少し！復習しよう",
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: score >= 8 ? Colors.green : Colors.red,
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHistoryList() {
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      itemCount: history.length,
+      itemBuilder: (context, index) {
+        final item = history[index];
+        final Quiz quiz = item['quiz'];
+        final bool isCorrect = item['result'];
+
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Result Icon
+                    Container(
+                      margin: const EdgeInsets.only(top: 2),
+                      child: Icon(
+                        isCorrect ? Icons.check_circle : Icons.cancel,
+                        color: isCorrect ? Colors.green : Colors.red,
+                        size: 28,
                       ),
                     ),
-                  )
-                else if (score == total)
-                   const Text(
-                    "PERFECT! 🎉",
-                    style: TextStyle(fontSize: 20, color: Colors.green, fontWeight: FontWeight.bold),
-                  ),
-                
-                if (isWeaknessReview && score > 0)
-                   Padding(
-                     padding: const EdgeInsets.only(top: 8.0),
-                     child: Text(
-                      "$score個の苦手を克服しました！",
-                      style: const TextStyle(fontSize: 16, color: Colors.blueAccent, fontWeight: FontWeight.bold),
-                                       ),
-                   ),
-              ],
-            ),
-          ),
-          
-          const SizedBox(height: 16),
-          
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: history.length,
-              itemBuilder: (context, index) {
-                final item = history[index];
-                final Quiz quiz = item['quiz'];
-                final bool isCorrect = item['result'];
-
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  elevation: 0,
-                  color: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: Colors.grey.withValues(alpha: 0.1)),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              isCorrect ? Icons.check_circle : Icons.cancel,
-                              color: isCorrect ? Colors.green : Colors.red,
-                              size: 28,
+                    const SizedBox(width: 12),
+                    // Question Text & Tag
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            quiz.question,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                              height: 1.4,
+                              color: Colors.black87,
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    quiz.question,
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                  ),
-                                  if (quiz.imagePath != null)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 4.0),
-                                      child: Row(
-                                        children: [
-                                          Icon(Icons.image, size: 16, color: Colors.grey[500]),
-                                          const SizedBox(width: 4),
-                                          Text("画像問題", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
-                                        ],
+                          ),
+                          if (quiz.imagePath != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4.0),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.grey[100],
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: Colors.grey[300]!),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.image, size: 14, color: Colors.grey[600]),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      "画像問題",
+                                      style: TextStyle(
+                                        color: Colors.grey[600],
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
                                       ),
                                     ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.blueGrey.withValues(alpha: 0.05),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            "💡 ${quiz.explanation}",
-                            style: TextStyle(color: Colors.blueGrey[700], fontSize: 13),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                // Explanation
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0F4F8), // Thin blue-grey
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                );
-              },
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text("💡 ", style: TextStyle(fontSize: 14)),
+                      Expanded(
+                        child: Text(
+                          quiz.explanation,
+                          style: TextStyle(
+                            color: Colors.blueGrey[800],
+                            fontSize: 13,
+                            height: 1.4,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
+        );
+      },
+    );
+  }
 
-          const AdBanner(adKey: 'result'),
-          
-          Container(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              children: [
-                if (incorrectQuizzes.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12.0),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 56,
-                      child: ElevatedButton.icon(
-                        onPressed: () {
-                          Navigator.of(context).pushReplacement(
-                            MaterialPageRoute(
-                                builder: (context) => QuizPage(
-                                  quizzes: incorrectQuizzes,
-                                  isWeaknessReview: true, 
-                                  totalQuestions: incorrectQuizzes.length,
-                                ),
+  Widget _buildBottomArea(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      color: const Color(0xFFF5F5F7),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              // Weakness Review Button (Hidden if perfect)
+              if (incorrectQuizzes.isNotEmpty) ...[
+                Expanded(
+                  child: SizedBox(
+                    height: 56,
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).pushReplacement(
+                          MaterialPageRoute(
+                            builder: (context) => QuizPage(
+                              quizzes: incorrectQuizzes,
+                              isWeaknessReview: true, 
+                              totalQuestions: incorrectQuizzes.length,
                             ),
-                          );
-                        },
-                        icon: const Icon(Icons.refresh),
-                        label: const Text("苦手な問題だけ復習"),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.orange,
-                          foregroundColor: Colors.white,
-                          elevation: 2,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.refresh),
+                      label: const Text("ミスを確認"),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.orange,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
                     ),
                   ),
+                ),
+                const SizedBox(width: 12),
+              ],
 
-                SizedBox(
-                  width: double.infinity,
+              // Retry / Return Button
+              Expanded(
+                child: SizedBox(
                   height: 56,
                   child: ElevatedButton(
                     onPressed: () {
@@ -1145,27 +1383,225 @@ class ResultPage extends StatelessWidget {
                       foregroundColor: Colors.blueAccent,
                       elevation: 0,
                       side: const BorderSide(color: Colors.blueAccent, width: 2),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                       textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                       textStyle: const TextStyle(
+                         fontSize: 16,
+                         fontWeight: FontWeight.bold,
+                       ),
                     ),
-                    child: Text(isWeaknessReview ? "ホームに戻る" : "もう一度やる（シャッフル）"),
+                    child: Text(isWeaknessReview ? "ホームに戻る" : "リトライ"),
                   ),
                 ),
-                
-                if (!isWeaknessReview) ...[
-                  const SizedBox(height: 12),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.of(context).popUntil((route) => route.isFirst);
-                    },
-                    child: const Text("ホームに戻る", style: TextStyle(color: Colors.grey)),
-                  ),
-                ],
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).popUntil((route) => route.isFirst);
+            },
+            child: const Text(
+              "ホームに戻る",
+              style: TextStyle(
+                color: Colors.grey,
+                fontSize: 14,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SisterAppPromoButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _SisterAppPromoButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.asset(
+                    'assets/sister_app_icon.jpg',
+                    width: 60,
+                    height: 60,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "選択問題アプリリリース！",
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        "空き時間にサクサク解ける\n姉妹アプリはこちら",
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black87,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Icon(Icons.launch, color: Colors.grey),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TutorialOverlay extends StatelessWidget {
+  final VoidCallback onDismiss;
+
+  const _TutorialOverlay({required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.75),
+      child: InkWell(
+        onTap: onDismiss,
+        child: SizedBox.expand(
+          child: Stack(
+            children: [
+              // Center Text
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 24),
+                  child: Text(
+                    "左右にスワイプして回答",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      shadows: [
+                        Shadow(
+                          color: Colors.black54,
+                          blurRadius: 10,
+                          offset: Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              
+              // Bottom Left Indicator
+              Positioned(
+                left: 32,
+                bottom: 180,
+                child: _buildStep(
+                  icon: Icons.swipe_left,
+                  label: "× 誤り",
+                  color: Colors.redAccent,
+                ),
+              ),
+              
+              // Bottom Right Indicator
+              Positioned(
+                right: 32,
+                bottom: 180,
+                child: _buildStep(
+                  icon: Icons.swipe_right,
+                  label: "○ 正しい",
+                  color: Colors.greenAccent,
+                ),
+              ),
+              
+              // Action Button
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 80.0),
+                  child: ElevatedButton(
+                    onPressed: onDismiss,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.black87,
+                      padding: const EdgeInsets.symmetric(horizontal: 56, vertical: 18),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(100),
+                      ),
+                      elevation: 8,
+                    ),
+                    child: const Text(
+                      "はじめる",
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStep({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 72, color: color),
+        const SizedBox(height: 8),
+        Text(
+          label,
+          style: TextStyle(
+            color: color,
+            fontSize: 20,
+            fontWeight: FontWeight.w900,
+            shadows: const [
+              Shadow(color: Colors.black54, blurRadius: 4),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
