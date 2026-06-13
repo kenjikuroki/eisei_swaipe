@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSUserTrackingUsageDescription</key>
 	<string>お客様の関心に合わせた広告を表示するために使用されます。</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>
